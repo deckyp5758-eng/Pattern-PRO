@@ -18,6 +18,7 @@ import com.example.data.HubRepository
 import com.example.data.local.HubDatabase
 import com.example.data.local.SavedSignalSnapshotEntity
 import com.example.data.local.UserPreferencesManager
+import com.example.data.remote.LiveMarketAndNewsService
 import com.example.domain.IndicatorAndConfluenceEngines
 import com.example.model.AnalyticalVerdict
 import com.example.model.GlobalMarketSession
@@ -463,5 +464,18 @@ class Priority1And2FeatureTest {
         composeRule.onNodeWithTag("hud_terminal_list").performScrollToNode(hasTestTag("simple_decision_card"))
         composeRule.onNodeWithTag("simple_standby_notice").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("simple_copy_order_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun test08_versionBumpSyncedWithVersionProperties() {
+        assertEquals("1.1.0", BuildConfig.VERSION_NAME)
+        assertTrue(BuildConfig.VERSION_CODE >= 10100)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = UserPreferencesManager.getInstance(context)
+        val service = LiveMarketAndNewsService(prefs)
+        val tag = service.getInstalledReleaseTag()
+        assertEquals("v1.1.0", tag)
+        assertTrue((LiveMarketAndNewsService.compareSemVerTags(tag, "v1.0.9") ?: 0) > 0)
     }
 }

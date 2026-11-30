@@ -1564,8 +1564,11 @@ class LiveMarketAndNewsService(
     }
 
     fun getInstalledReleaseTag(): String {
-        val raw = runCatching { BuildConfig.APP_RELEASE_TAG }.getOrDefault("v1.0.0").trim()
-        return if (raw.isEmpty() || raw == "null") "v1.0.0" else raw
+        val raw = runCatching { BuildConfig.APP_RELEASE_TAG }.getOrDefault("").trim()
+        if (parseSemVer(raw) != null) return raw
+        val versionName = runCatching { BuildConfig.VERSION_NAME }.getOrDefault("1.1.0").trim()
+        val cleanVer = versionName.removePrefix("v").removePrefix("V")
+        return if (parseSemVer(cleanVer) != null) "v$cleanVer" else "v1.1.0"
     }
 
     suspend fun checkLatestGitHubRelease(

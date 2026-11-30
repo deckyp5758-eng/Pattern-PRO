@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,9 +17,29 @@ android {
     applicationId = "com.aistudio.hubpatternengine.qxtrva"
     minSdk = 24
     targetSdk = 36
-    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    versionCode = if (ciRunNumber != null && ciRunNumber > 0) 100 + ciRunNumber else 1
-    versionName = if (ciRunNumber != null && ciRunNumber > 0) "1.0.$ciRunNumber" else "1.0.0"
+    val versionProps = Properties().apply {
+      val versionFile = rootProject.file("version.properties")
+      if (versionFile.exists()) {
+        versionFile.inputStream().use { load(it) }
+      }
+    }
+    val vMajor = versionProps.getProperty("VERSION_MAJOR")?.trim()?.toIntOrNull() ?: 1
+    val vMinor = versionProps.getProperty("VERSION_MINOR")?.trim()?.toIntOrNull() ?: 1
+    val vPatch = versionProps.getProperty("VERSION_PATCH")?.trim()?.toIntOrNull() ?: 0
+    val propVersionCode = versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
+      ?: (vMajor * 10000 + vMinor * 100 + vPatch)
+    val refTagOverride = System.getenv("VERSION_TAG")?.trim()?.removePrefix("v")?.removePrefix("V")
+      ?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) }
+    val resolvedVersionName = refTagOverride ?: "$vMajor.$vMinor.$vPatch"
+    val resolvedParts = resolvedVersionName.split(".").mapNotNull { it.toIntOrNull() }
+    val semverCode = if (resolvedParts.size == 3) {
+      resolvedParts[0] * 10000 + resolvedParts[1] * 100 + resolvedParts[2]
+    } else {
+      propVersionCode
+    }
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+    versionCode = maxOf(propVersionCode, semverCode, 100 + ciRunNumber)
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
