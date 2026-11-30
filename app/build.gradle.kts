@@ -173,6 +173,11 @@ tasks.configureEach {
   }
 }
 
+tasks.withType<Test>().configureEach {
+  systemProperty("robolectric.dependency.repo.id", "maven-central-mirror")
+  systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

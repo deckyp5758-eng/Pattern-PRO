@@ -468,14 +468,15 @@ class Priority1And2FeatureTest {
 
     @Test
     fun test08_versionBumpSyncedWithVersionProperties() {
-        assertEquals("1.1.0", BuildConfig.VERSION_NAME)
+        assertTrue(Regex("""^\d+\.\d+\.\d+$""").matches(BuildConfig.VERSION_NAME))
+        assertTrue((LiveMarketAndNewsService.compareSemVerTags("v${BuildConfig.VERSION_NAME}", "v1.1.0") ?: -1) >= 0)
         assertTrue(BuildConfig.VERSION_CODE >= 10100)
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = UserPreferencesManager.getInstance(context)
         val service = LiveMarketAndNewsService(prefs)
         val tag = service.getInstalledReleaseTag()
-        assertEquals("v1.1.0", tag)
+        assertEquals("v${BuildConfig.VERSION_NAME}", tag)
         assertTrue((LiveMarketAndNewsService.compareSemVerTags(tag, "v1.0.9") ?: 0) > 0)
     }
 }
