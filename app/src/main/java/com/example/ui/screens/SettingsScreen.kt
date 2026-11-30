@@ -3,6 +3,10 @@ package com.example.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,8 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -36,13 +42,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.OnlineDataProvider
 import com.example.ui.HubUiState
+import com.example.ui.theme.BearishBg
 import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.BullishBg
 import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.CyanSecondary
 import com.example.ui.theme.GoldBright
@@ -50,6 +62,7 @@ import com.example.ui.theme.GoldPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateCardBorder
 import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.SlateSurfaceElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
@@ -83,17 +96,27 @@ fun SettingsScreen(
     onUpdateMetaApiAuthToken: (String) -> Unit,
     onSaveMetaApiCredentials: () -> Unit,
     onClearMetaApiCredentials: () -> Unit,
+    onVerifyApkUri: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val audit = uiState.liveAudit
     val gh = uiState.githubRelease
     var isTokenVisible by remember { mutableStateOf(false) }
+    val apkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onVerifyApkUri(uri)
+        }
+    }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(16.dp)
+            .testTag("settings_list"),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Header Pengaturan
@@ -434,12 +457,74 @@ fun SettingsScreen(
                         }
                     )
 
+                    if (gh.releaseTitle.isNotBlank() || gh.publishedAt.isNotBlank() || gh.releaseNotes.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SlateSurfaceElevated.copy(alpha = 0.7f))
+                                .border(1.dp, SlateCardBorder, RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                                .testTag("settings_github_release_notes"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (gh.releaseTitle.isNotBlank()) {
+                                Text(
+                                    text = gh.releaseTitle + if (gh.publishedAt.isNotBlank()) " • ${gh.publishedAt}" else "",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else if (gh.publishedAt.isNotBlank()) {
+                                Text(
+                                    text = "Tanggal Rilis: ${gh.publishedAt}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            if (gh.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = gh.releaseNotes.take(360) + if (gh.releaseNotes.length > 360) "…" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    maxLines = 6,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
                     if (gh.expectedSha256.isNotBlank()) {
-                        Text(
-                            text = "SHA-256 Rilis (${gh.sha256AssetName.ifBlank { ".sha256" }}): ${gh.expectedSha256}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CyanSecondary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "SHA-256 Rilis (${gh.sha256AssetName.ifBlank { ".sha256" }}): ${gh.expectedSha256}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanSecondary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(gh.expectedSha256))
+                                    Toast.makeText(context, "SHA-256 disalin ke clipboard.", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("settings_copy_sha256_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Salin SHA-256 Rilis",
+                                    tint = CyanSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     } else if (gh.latestTag.isNotBlank() && gh.apkDownloadUrl.isNotBlank()) {
                         Text(
                             text = "Peringatan: File checksum .sha256 tidak ditemukan pada rilis ini. Verifikasi hash manual dianjurkan sebelum instalasi.",
@@ -501,6 +586,95 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                apkPickerLauncher.launch(
+                                    arrayOf(
+                                        "application/vnd.android.package-archive",
+                                        "application/octet-stream"
+                                    )
+                                )
+                            },
+                            enabled = gh.expectedSha256.isNotBlank(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_verify_apk_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = "Verifikasi File APK Terunduh",
+                                tint = if (gh.expectedSha256.isNotBlank()) BullishEmerald else TextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Verifikasi APK",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (gh.expectedSha256.isNotBlank()) BullishEmerald else TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        val fallbackReleasesPage = "https://github.com/${gh.repository.ifBlank { LiveMarketAndNewsService.OFFICIAL_GITHUB_REPO }}/releases"
+                        val targetReleasesUrl = gh.htmlReleaseUrl.ifBlank { fallbackReleasesPage }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetReleasesUrl)))
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_open_github_releases_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Buka GitHub Releases",
+                                tint = CyanSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Halaman Releases",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (gh.otaVerificationMessage.isNotBlank()) {
+                        val verifyBg = when (gh.isOtaFileVerified) {
+                            true -> BullishBg
+                            false -> BearishBg
+                            null -> SlateSurfaceElevated
+                        }
+                        val verifyColor = when (gh.isOtaFileVerified) {
+                            true -> BullishEmerald
+                            false -> BearishCrimson
+                            null -> CyanSecondary
+                        }
+                        Text(
+                            text = gh.otaVerificationMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verifyColor,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(verifyBg)
+                                .border(1.dp, verifyColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                                .testTag("settings_apk_verification_result")
+                        )
                     }
                 }
             }

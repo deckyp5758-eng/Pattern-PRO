@@ -1,5 +1,7 @@
 package com.example.data
 
+import android.content.Context
+import android.net.Uri
 import com.example.data.local.CustomNewsEventEntity
 import com.example.data.local.HubDao
 import com.example.data.local.SavedSignalSnapshotEntity
@@ -127,6 +129,9 @@ class HubRepository(
 
     suspend fun checkLatestGitHubRelease(repoInput: String, allowDowngrade: Boolean = isAllowOtaDowngrade()) =
         remoteService.checkLatestGitHubRelease(repoInput, allowDowngrade)
+
+    fun verifyDownloadedApkUri(context: Context, apkUri: Uri, expectedSha256: String): Pair<Boolean, String> =
+        LiveMarketAndNewsService.verifyApkUriSha256AndSignature(context, apkUri, expectedSha256)
 
     data class NewsFetchBundle(
         val articles: List<MacroNewsArticle>,

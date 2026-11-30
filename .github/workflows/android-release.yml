@@ -17,7 +17,7 @@ on:
         description: 'Publikasikan APK Release ke GitHub Releases (memerlukan secrets signing)'
         type: boolean
         required: false
-        default: false
+        default: true
       release_notes:
         description: 'Catatan Rilis Update APK (Opsional)'
         required: false
@@ -188,7 +188,11 @@ jobs:
     if: >-
       always() &&
       needs.ci-verify.result == 'success' &&
-      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+      (
+        (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && !contains(github.event.head_commit.message, '[skip ci]') && github.actor != 'github-actions[bot]') ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+      )
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -228,6 +232,15 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -z "${KEYSTORE_BASE64}" ] || [ -z "${STORE_PASSWORD}" ] || [ -z "${KEY_PASSWORD}" ]; then
+            {
+              echo "### Gagal Mempublikasikan APK Release: Secrets Signing Belum Diisi"
+              echo "Tambahkan 3 secrets berikut pada **Settings -> Environments -> release** (atau Repository Secrets):"
+              echo "- \`KEYSTORE_BASE64\` (isi base64 dari file keystore upload \`.jks\`)"
+              echo "- \`STORE_PASSWORD\`"
+              echo "- \`KEY_PASSWORD\`"
+              echo ""
+              echo "Build \`assembleDebug\` dilarang dipublikasikan sebagai rilis demi keamanan & konsistensi tanda tangan APK."
+            } >> "$GITHUB_STEP_SUMMARY"
             echo "ERROR: Production signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are required."
             exit 1
           fi
@@ -238,8 +251,11 @@ jobs:
         env:
           CURRENT_REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
+          BUMPED_TAG: ${{ needs.auto-bump-version.outputs.version_tag }}
         run: |
-          if [[ "${REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [ -n "${BUMPED_TAG}" ]; then
+            VERSION_TAG="${BUMPED_TAG}"
+          elif [[ "${REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             VERSION_TAG="${REF_NAME}"
           elif [ -f version.properties ]; then
             MAJOR=$(grep -E '^VERSION_MAJOR=' version.properties | cut -d'=' -f2 | tr -d '[:space:]')
@@ -296,15 +312,18 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ env.VERSION_TAG }}
+          target_commitish: ${{ needs.auto-bump-version.outputs.bumped_sha || github.sha }}
           name: "Release ${{ env.VERSION_TAG }} — Pattern-PRO"
           body: |
             ### Pembaruan Rilis APK (${{ env.VERSION_TAG }})
-            - **Commit**: `${{ github.sha }}`
-            - **Catatan**: ${{ github.event.inputs.release_notes || 'Rilis terverifikasi CI (lint, unit test, secret scan).' }}
+            - **Commit**: `${{ needs.auto-bump-version.outputs.bumped_sha || github.sha }}`
+            - **Catatan**: ${{ github.event.inputs.release_notes || 'Release otomatis setelah push ke GitHub (terverifikasi CI: secret scan, lint, unit test).' }}
+            - **File APK**: `${{ steps.prepare_apk.outputs.apk_name }}`
             - **SHA-256 APK**: `${{ steps.prepare_apk.outputs.sha256 }}`
 
-            #### Verifikasi Integritas Unduhan:
-            Cocokkan hash SHA-256 APK terhadap file `.sha256` yang dilampirkan sebelum memasang pembaruan.
+            #### Cara Update & Verifikasi di HP Android Anda:
+            1. Unduh file `${{ steps.prepare_apk.outputs.apk_name }}` (atau tekan tombol **Unduh & Update APK** langsung dari menu **Pengaturan** di dalam aplikasi).
+            2. Verifikasi file `.apk` di menu **Pengaturan -> Verifikasi File APK** untuk mencocokkan hash SHA-256 dan sertifikat penandatangan.
           files: |
             ${{ steps.prepare_apk.outputs.apk_name }}
             ${{ steps.prepare_apk.outputs.apk_name }}.sha256

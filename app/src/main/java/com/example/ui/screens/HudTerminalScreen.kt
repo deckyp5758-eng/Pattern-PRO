@@ -133,6 +133,7 @@ fun HudTerminalScreen(
     onNavigateToTrade: () -> Unit = {},
     onToggleSimpleMode: (Boolean) -> Unit = {},
     onUpdateRiskPreferences: (Double, Double) -> Unit = { _, _ -> },
+    onNavigateToSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -217,21 +218,46 @@ fun HudTerminalScreen(
                                 }
                             }
 
-                            IconButton(
-                                onClick = onRefreshData,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(SlateSurfaceElevated)
-                                    .border(1.dp, SlateCardBorder, RoundedCornerShape(12.dp))
-                                    .testTag("refresh_market_button")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Perbarui data pasar dan berita terbaru",
-                                    tint = GoldBright,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                if (uiState.githubRelease.isUpdateAvailable && uiState.githubRelease.latestTag.isNotBlank()) {
+                                    Surface(
+                                        color = GoldPrimary.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .border(1.dp, GoldBright, RoundedCornerShape(16.dp))
+                                            .clickable { onNavigateToSettings() }
+                                            .testTag("header_update_available_badge")
+                                    ) {
+                                        Text(
+                                            text = "Update ${uiState.githubRelease.latestTag}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = GoldBright,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = onRefreshData,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(SlateSurfaceElevated)
+                                        .border(1.dp, SlateCardBorder, RoundedCornerShape(12.dp))
+                                        .testTag("refresh_market_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Perbarui data pasar dan berita terbaru",
+                                        tint = GoldBright,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
 

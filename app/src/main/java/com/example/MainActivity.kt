@@ -428,7 +428,8 @@ fun HubSmartPatternApp() {
                         onUpdateMetaApiAccountId = viewModel::updateMetaApiAccountIdInput,
                         onUpdateMetaApiAuthToken = viewModel::updateMetaApiAuthTokenInput,
                         onSaveMetaApiCredentials = viewModel::saveAndConnectMetaApiCredentials,
-                        onClearMetaApiCredentials = viewModel::clearSavedMetaApiCredentials
+                        onClearMetaApiCredentials = viewModel::clearSavedMetaApiCredentials,
+                        onVerifyApkUri = { uri -> viewModel.verifyDownloadedApkUri(context, uri) }
                     )
                 }
 
@@ -489,7 +490,8 @@ fun HubSmartPatternApp() {
                             onClearMetaApiCredentials = viewModel::clearSavedMetaApiCredentials,
                             onNavigateToTrade = { viewModel.selectTab(HubTab.TRADE) },
                             onToggleSimpleMode = viewModel::toggleSimpleCockpitMode,
-                            onUpdateRiskPreferences = viewModel::updateRiskPreferences
+                            onUpdateRiskPreferences = viewModel::updateRiskPreferences,
+                            onNavigateToSettings = { viewModel.selectTab(HubTab.SETTINGS) }
                         )
 
                         HubTab.TRADE -> TradeSignalScreen(
@@ -535,7 +537,8 @@ fun HubSmartPatternApp() {
                             onUpdateMetaApiAccountId = viewModel::updateMetaApiAccountIdInput,
                             onUpdateMetaApiAuthToken = viewModel::updateMetaApiAuthTokenInput,
                             onSaveMetaApiCredentials = viewModel::saveAndConnectMetaApiCredentials,
-                            onClearMetaApiCredentials = viewModel::clearSavedMetaApiCredentials
+                            onClearMetaApiCredentials = viewModel::clearSavedMetaApiCredentials,
+                            onVerifyApkUri = { uri -> viewModel.verifyDownloadedApkUri(context, uri) }
                         )
                     }
                 }

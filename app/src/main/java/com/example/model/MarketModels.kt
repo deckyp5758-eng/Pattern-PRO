@@ -747,6 +747,9 @@ data class GitHubReleaseInfo(
     val sha256AssetName: String = "",
     val isChecksumAvailable: Boolean = false,
     val isSigningCertVerified: Boolean = false,
-    val isDowngradeDetected: Boolean = false
+    val isDowngradeDetected: Boolean = false,
+    val lastCheckedMs: Long = 0L,
+    val otaVerificationMessage: String = "",
+    val isOtaFileVerified: Boolean? = null
 )
 

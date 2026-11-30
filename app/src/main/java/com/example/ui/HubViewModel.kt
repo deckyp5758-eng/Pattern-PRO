@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -25,6 +27,7 @@ import com.example.model.OnlineDataProvider
 import com.example.model.SignalOutcomeStatus
 import com.example.model.Timeframe
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +40,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -154,6 +158,7 @@ class HubViewModel(
     init {
         refreshMarketData(forceRefreshNews = false, runAuditAfterSuccess = true)
         startRealServerPollingLoop()
+        checkGitHubReleaseUpdateSilentOnStartup()
         viewModelScope.launch {
             customNewsFlow
                 .drop(1)
@@ -976,6 +981,29 @@ class HubViewModel(
         }
     }
 
+    private fun checkGitHubReleaseUpdateSilentOnStartup() {
+        val currentRepo = _uiState.value.githubRelease.repository.trim()
+        if (currentRepo.isBlank()) return
+        val allowDowngrade = _uiState.value.allowOtaDowngrade
+        viewModelScope.launch {
+            val result = repository.checkLatestGitHubRelease(currentRepo, allowDowngrade = allowDowngrade)
+            _uiState.update { state ->
+                val banner = if (result.isUpdateAvailable) {
+                    "Pembaruan APK ${result.latestTag} tersedia di GitHub Releases. Buka Pengaturan untuk unduh & verifikasi."
+                } else {
+                    state.statusBannerMessage
+                }
+                state.copy(
+                    githubRelease = result,
+                    statusBannerMessage = banner
+                )
+            }
+            if (result.isUpdateAvailable) {
+                appendDiagnosticLog("OTA Update tersedia: ${result.latestTag} (terpasang ${result.installedTag})")
+            }
+        }
+    }
+
     fun checkGitHubReleaseUpdate() {
         val currentState = _uiState.value
         val currentRepo = currentState.githubRelease.repository.trim()
@@ -984,6 +1012,8 @@ class HubViewModel(
             state.copy(
                 githubRelease = state.githubRelease.copy(
                     isChecking = true,
+                    otaVerificationMessage = "",
+                    isOtaFileVerified = null,
                     statusMessage = "Memeriksa rilis APK terbaru di GitHub Releases ($currentRepo)..."
                 )
             )
@@ -996,6 +1026,34 @@ class HubViewModel(
                     statusBannerMessage = result.statusMessage
                 )
             }
+        }
+    }
+
+    fun verifyDownloadedApkUri(context: Context, apkUri: Uri) {
+        val expectedSha = _uiState.value.githubRelease.expectedSha256
+        _uiState.update { state ->
+            state.copy(
+                githubRelease = state.githubRelease.copy(
+                    otaVerificationMessage = "Memeriksa SHA-256 & sertifikat penandatangan APK...",
+                    isOtaFileVerified = null
+                )
+            )
+        }
+        viewModelScope.launch {
+            val (ok, message) = withContext(Dispatchers.IO) {
+                repository.verifyDownloadedApkUri(context.applicationContext, apkUri, expectedSha)
+            }
+            _uiState.update { state ->
+                state.copy(
+                    githubRelease = state.githubRelease.copy(
+                        isSigningCertVerified = ok,
+                        isOtaFileVerified = ok,
+                        otaVerificationMessage = message
+                    ),
+                    statusBannerMessage = message
+                )
+            }
+            appendDiagnosticLog("Verifikasi File APK OTA: ${if (ok) "LOLOS" else "GAGAL"} — $message")
         }
     }
 

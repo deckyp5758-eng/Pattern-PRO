@@ -21,6 +21,7 @@ import com.example.data.local.UserPreferencesManager
 import com.example.data.remote.LiveMarketAndNewsService
 import com.example.domain.IndicatorAndConfluenceEngines
 import com.example.model.AnalyticalVerdict
+import com.example.model.GitHubReleaseInfo
 import com.example.model.GlobalMarketSession
 import com.example.model.MarketSymbol
 import com.example.model.Mt5RateBar
@@ -31,9 +32,12 @@ import com.example.model.Timeframe
 import com.example.ui.HubUiState
 import com.example.ui.HubViewModel
 import com.example.ui.screens.HudTerminalScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -478,5 +482,147 @@ class Priority1And2FeatureTest {
         val tag = service.getInstalledReleaseTag()
         assertEquals("v${BuildConfig.VERSION_NAME}", tag)
         assertTrue((LiveMarketAndNewsService.compareSemVerTags(tag, "v1.0.9") ?: 0) > 0)
+    }
+
+    @Test
+    fun test09_otaReleaseAssetPrioritization_prefersReleaseApkAndMatchingSha256() {
+        val assets = JSONArray().apply {
+            put(JSONObject().apply {
+                put("name", "app-debug.apk")
+                put("browser_download_url", "https://github.com/deckyp5758-eng/Pattern-PRO/releases/download/v1.1.2/app-debug.apk")
+                put("size", 10_000_000L)
+            })
+            put(JSONObject().apply {
+                put("name", "app-debug.apk.sha256")
+                put("browser_download_url", "https://github.com/deckyp5758-eng/Pattern-PRO/releases/download/v1.1.2/app-debug.apk.sha256")
+                put("size", 90L)
+            })
+            put(JSONObject().apply {
+                put("name", "Pattern-PRO-v1.1.2-release.apk")
+                put("browser_download_url", "https://github.com/deckyp5758-eng/Pattern-PRO/releases/download/v1.1.2/Pattern-PRO-v1.1.2-release.apk")
+                put("size", 8_388_608L)
+            })
+            put(JSONObject().apply {
+                put("name", "Pattern-PRO-v1.1.2-release.apk.sha256")
+                put("browser_download_url", "https://github.com/deckyp5758-eng/Pattern-PRO/releases/download/v1.1.2/Pattern-PRO-v1.1.2-release.apk.sha256")
+                put("size", 96L)
+            })
+        }
+
+        val selected = LiveMarketAndNewsService.selectBestReleaseAssets(assets)
+        assertEquals("Pattern-PRO-v1.1.2-release.apk", selected.apkName)
+        assertEquals("Pattern-PRO-v1.1.2-release.apk.sha256", selected.shaName)
+        assertEquals(8.0, selected.apkSizeMb, 0.01)
+    }
+
+    @Test
+    fun test10_composeOtaUi_showsHeaderUpdateBadgeAndSettingsVerificationControls() {
+        val bullBars = buildTrendingBars(120, bullish = true)
+        val analysis = IndicatorAndConfluenceEngines.buildCompleteAnalysis(
+            symbol = MarketSymbol.XAUUSD,
+            brokerSuffix = ".sml",
+            activeTimeframe = Timeframe.M15,
+            activeBars = bullBars,
+            allTimeframeBars = Timeframe.entries.associateWith { bullBars },
+            isLiveFeed = true,
+            feedSourceName = "Test",
+            newsArticles = emptyList(),
+            isLiveRss = false
+        )
+        val releaseInfo = GitHubReleaseInfo(
+            repository = LiveMarketAndNewsService.OFFICIAL_GITHUB_REPO,
+            installedTag = "v1.1.1",
+            latestTag = "v1.1.2",
+            releaseTitle = "Release v1.1.2 — Pattern-PRO",
+            releaseNotes = "Perbaikan pipeline release otomatis dan verifikasi OTA.",
+            publishedAt = "2026-12-01 06:00:00",
+            apkDownloadUrl = "https://github.com/deckyp5758-eng/Pattern-PRO/releases/download/v1.1.2/Pattern-PRO-v1.1.2-release.apk",
+            apkFileName = "Pattern-PRO-v1.1.2-release.apk",
+            apkSizeMb = 7.5,
+            htmlReleaseUrl = "https://github.com/deckyp5758-eng/Pattern-PRO/releases/tag/v1.1.2",
+            isUpdateAvailable = true,
+            statusMessage = "Tersedia pembaruan APK versi v1.1.2 di GitHub Releases.",
+            expectedSha256 = "a".repeat(64),
+            sha256AssetName = "Pattern-PRO-v1.1.2-release.apk.sha256",
+            isChecksumAvailable = true,
+            otaVerificationMessage = "Integritas SHA-256 dan sertifikat penandatangan APK terverifikasi.",
+            isOtaFileVerified = true
+        )
+
+        var navigatedToSettings = false
+        composeRule.setContent {
+            MyApplicationTheme(darkTheme = true, dynamicColor = false) {
+                HudTerminalScreen(
+                    uiState = HubUiState(githubRelease = releaseInfo),
+                    analysis = analysis,
+                    savedLogs = emptyList(),
+                    onSelectProvider = {},
+                    onSelectSymbol = {},
+                    onSelectTimeframe = {},
+                    onInspectBar = {},
+                    onToggleEma = {},
+                    onToggleSr = {},
+                    onToggleSwings = {},
+                    onToggleLiveTick = {},
+                    onRunMultiProviderAudit = {},
+                    onCleanAndResetSession = {},
+                    onRefreshData = {},
+                    onSaveSnapshot = {},
+                    onDeleteSnapshot = {},
+                    onClearAllSnapshots = {},
+                    onNavigateToSettings = { navigatedToSettings = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_update_available_badge").assertIsDisplayed().performClick()
+        assertTrue(navigatedToSettings)
+    }
+
+    @Test
+    fun test11_composeSettingsOtaCard_displaysNotesCopyVerifyAndReleasesButtons() {
+        val releaseInfo = GitHubReleaseInfo(
+            repository = LiveMarketAndNewsService.OFFICIAL_GITHUB_REPO,
+            installedTag = "v1.1.1",
+            latestTag = "v1.1.2",
+            releaseTitle = "Release v1.1.2 — Pattern-PRO",
+            releaseNotes = "Rilis otomatis setelah push ke GitHub.",
+            publishedAt = "2026-12-01 06:00:00",
+            apkDownloadUrl = "https://github.com/deckyp5758-eng/Pattern-PRO/releases/download/v1.1.2/Pattern-PRO-v1.1.2-release.apk",
+            apkFileName = "Pattern-PRO-v1.1.2-release.apk",
+            apkSizeMb = 7.5,
+            htmlReleaseUrl = "https://github.com/deckyp5758-eng/Pattern-PRO/releases/tag/v1.1.2",
+            isUpdateAvailable = true,
+            statusMessage = "Tersedia pembaruan APK versi v1.1.2 di GitHub Releases.",
+            expectedSha256 = "a".repeat(64),
+            sha256AssetName = "Pattern-PRO-v1.1.2-release.apk.sha256",
+            isChecksumAvailable = true,
+            otaVerificationMessage = "Integritas SHA-256 dan sertifikat penandatangan APK terverifikasi.",
+            isOtaFileVerified = true
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme(darkTheme = true, dynamicColor = false) {
+                SettingsScreen(
+                    uiState = HubUiState(githubRelease = releaseInfo),
+                    onRunMultiProviderAudit = {},
+                    onCleanAndResetSession = {},
+                    onUpdateGitHubRepo = {},
+                    onCheckGitHubUpdate = {},
+                    onUpdateMetaApiAccountId = {},
+                    onUpdateMetaApiAuthToken = {},
+                    onSaveMetaApiCredentials = {},
+                    onClearMetaApiCredentials = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("settings_github_release_notes"))
+        composeRule.onNodeWithTag("settings_github_release_notes").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_copy_sha256_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_download_github_apk_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_verify_apk_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_open_github_releases_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_apk_verification_result").performScrollTo().assertIsDisplayed()
     }
 }

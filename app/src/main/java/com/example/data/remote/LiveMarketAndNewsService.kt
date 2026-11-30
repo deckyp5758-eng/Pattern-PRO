@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import com.example.BuildConfig
 import com.example.data.local.UserPreferencesManager
@@ -1453,8 +1454,92 @@ class LiveMarketAndNewsService(
                 expectedSha256 = expectedSha256,
                 sha256AssetName = sha256AssetName,
                 isChecksumAvailable = expectedSha256.isNotBlank(),
-                isDowngradeDetected = isDowngrade
+                isDowngradeDetected = isDowngrade,
+                lastCheckedMs = System.currentTimeMillis()
             )
+        }
+
+        data class ReleaseAssetSelection(
+            val apkUrl: String,
+            val apkName: String,
+            val apkSizeMb: Double,
+            val shaUrl: String,
+            val shaName: String
+        )
+
+        fun selectBestReleaseAssets(assets: JSONArray?): ReleaseAssetSelection {
+            if (assets == null || assets.length() == 0) {
+                return ReleaseAssetSelection("", "", 0.0, "", "")
+            }
+            data class RawAsset(val name: String, val url: String, val sizeBytes: Long)
+            val apkAssets = mutableListOf<RawAsset>()
+            val shaAssets = mutableListOf<RawAsset>()
+
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name", "").trim()
+                val downloadUrl = asset.optString("browser_download_url", "").trim()
+                val sizeBytes = asset.optLong("size", 0L)
+                if (name.isEmpty() || downloadUrl.isBlank()) continue
+                when {
+                    name.endsWith(".apk", ignoreCase = true) -> apkAssets.add(RawAsset(name, downloadUrl, sizeBytes))
+                    name.endsWith(".sha256", ignoreCase = true) -> shaAssets.add(RawAsset(name, downloadUrl, sizeBytes))
+                }
+            }
+
+            val selectedApk = apkAssets.firstOrNull {
+                it.name.contains("release", ignoreCase = true) && !it.name.contains("debug", ignoreCase = true)
+            } ?: apkAssets.firstOrNull {
+                !it.name.contains("debug", ignoreCase = true)
+            } ?: apkAssets.firstOrNull()
+
+            val selectedSha = if (selectedApk != null) {
+                shaAssets.firstOrNull { it.name.equals("${selectedApk.name}.sha256", ignoreCase = true) }
+                    ?: shaAssets.firstOrNull {
+                        it.name.contains("release", ignoreCase = true) && !it.name.contains("debug", ignoreCase = true)
+                    }
+                    ?: shaAssets.firstOrNull()
+            } else {
+                shaAssets.firstOrNull()
+            }
+
+            val sizeMb = if (selectedApk != null && selectedApk.sizeBytes > 0L) {
+                ((selectedApk.sizeBytes / (1024.0 * 1024.0)) * 100.0).roundToInt() / 100.0
+            } else {
+                0.0
+            }
+            return ReleaseAssetSelection(
+                apkUrl = selectedApk?.url.orEmpty(),
+                apkName = selectedApk?.name.orEmpty(),
+                apkSizeMb = sizeMb,
+                shaUrl = selectedSha?.url.orEmpty(),
+                shaName = selectedSha?.name.orEmpty()
+            )
+        }
+
+        fun verifyApkUriSha256AndSignature(
+            context: Context,
+            apkUri: Uri,
+            expectedSha256: String
+        ): Pair<Boolean, String> {
+            val tempFile = File.createTempFile("pattern_pro_ota_verify_", ".apk", context.cacheDir)
+            return try {
+                val input = context.contentResolver.openInputStream(apkUri)
+                    ?: return false to "Tidak dapat membuka file APK yang dipilih."
+                input.use { stream ->
+                    tempFile.outputStream().use { output ->
+                        stream.copyTo(output)
+                    }
+                }
+                if (tempFile.length() == 0L) {
+                    return false to "File APK kosong (0 byte) atau belum selesai diunduh."
+                }
+                verifyApkSha256AndSignature(context, tempFile, expectedSha256)
+            } catch (e: Exception) {
+                false to "Gagal membaca file APK: ${e.message ?: "kesalahan I/O"}"
+            } finally {
+                runCatching { tempFile.delete() }
+            }
         }
 
         fun computeFileSha256(file: File): String {
@@ -1589,104 +1674,124 @@ class LiveMarketAndNewsService(
                 )
             }
 
-            val apiUrl = "https://api.github.com/repos/$cleanRepo/releases/latest"
-            val request = Request.Builder()
-                .url(apiUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "HUB-SmartPatternEnginePro/1.0 (Android OTA Updater)")
-                .get()
-                .build()
+            val latestApiUrl = "https://api.github.com/repos/$cleanRepo/releases/latest"
+            val fallbackReleasesUrl = "https://github.com/$cleanRepo/releases"
+
+            fun buildGitHubGetRequest(url: String): Request {
+                return Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "HUB-SmartPatternEnginePro/1.0 (Android OTA Updater)")
+                    .get()
+                    .build()
+            }
 
             try {
-                okHttpClient.newCall(request).execute().use { response ->
-                    val code = response.code
+                var releaseJson: JSONObject? = null
+                var lastHttpCode = 0
+
+                okHttpClient.newCall(buildGitHubGetRequest(latestApiUrl)).execute().use { response ->
+                    lastHttpCode = response.code
                     val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val msg = if (code == 404) {
-                            "Belum ada Release di GitHub ($cleanRepo) atau repositori bersifat Private."
-                        } else {
-                            "Gagal memeriksa GitHub Releases (HTTP $code)."
-                        }
-                        return@withContext com.example.model.GitHubReleaseInfo(
-                            repository = cleanRepo,
-                            installedTag = installedTag,
-                            isChecking = false,
-                            statusMessage = msg
-                        )
+                    if (response.isSuccessful && body.isNotBlank()) {
+                        releaseJson = JSONObject(body)
                     }
+                }
 
-                    val json = JSONObject(body)
-                    val latestTag = json.optString("tag_name", "").trim()
-                    val title = json.optString("name", latestTag).trim()
-                    val notes = json.optString("body", "").trim()
-                    val publishedAt = json.optString("published_at", "").replace("T", " ").removeSuffix("Z")
-                    val htmlUrl = json.optString("html_url", "https://github.com/$cleanRepo/releases")
-
-                    var apkUrl = ""
-                    var apkName = ""
-                    var apkSizeMb = 0.0
-                    var shaUrl = ""
-                    var shaName = ""
-                    val assets = json.optJSONArray("assets")
-                    if (assets != null) {
-                        for (i in 0 until assets.length()) {
-                            val asset = assets.getJSONObject(i)
-                            val name = asset.optString("name", "")
-                            val downloadUrl = asset.optString("browser_download_url", "")
-                            if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank() && apkUrl.isBlank()) {
-                                apkUrl = downloadUrl
-                                apkName = name
-                                apkSizeMb = roundToDigits(asset.optLong("size", 0L) / (1024.0 * 1024.0), 2)
-                            } else if (name.endsWith(".sha256", ignoreCase = true) && downloadUrl.isNotBlank() && shaUrl.isBlank()) {
-                                shaUrl = downloadUrl
-                                shaName = name
-                            }
-                        }
-                    }
-
-                    var expectedSha256 = ""
-                    if (shaUrl.isNotBlank() && isTrustedOtaDownloadUrl(shaUrl)) {
-                        runCatching {
-                            val shaReq = Request.Builder()
-                                .url(shaUrl)
-                                .header("User-Agent", "HUB-SmartPatternEnginePro/1.0 (Android OTA Updater)")
-                                .get()
-                                .build()
-                            okHttpClient.newCall(shaReq).execute().use { shaResp ->
-                                if (shaResp.isSuccessful) {
-                                    val shaBody = shaResp.body?.string().orEmpty()
-                                    expectedSha256 = SHA256_HEX_REGEX.find(shaBody)?.groupValues?.get(1).orEmpty().lowercase(Locale.US)
+                // Fallback ke daftar rilis bila /releases/latest mengembalikan 404 (mis. prerelease atau rilis baru terbit)
+                if (releaseJson == null && lastHttpCode == 404) {
+                    val listApiUrl = "https://api.github.com/repos/$cleanRepo/releases?per_page=10"
+                    okHttpClient.newCall(buildGitHubGetRequest(listApiUrl)).execute().use { listResp ->
+                        val listBody = listResp.body?.string().orEmpty()
+                        if (listResp.isSuccessful && listBody.isNotBlank()) {
+                            val arr = JSONArray(listBody)
+                            for (i in 0 until arr.length()) {
+                                val candidate = arr.optJSONObject(i) ?: continue
+                                if (!candidate.optBoolean("draft", false)) {
+                                    releaseJson = candidate
+                                    break
                                 }
                             }
+                        } else if (!listResp.isSuccessful) {
+                            lastHttpCode = listResp.code
                         }
                     }
-                    if (expectedSha256.isBlank()) {
-                        expectedSha256 = SHA256_HEX_REGEX.find(notes)?.groupValues?.get(1).orEmpty().lowercase(Locale.US)
-                    }
+                }
 
-                    evaluateReleaseMetadata(
-                        cleanRepo = cleanRepo,
-                        allowedRepos = allowedRepos,
+                val json = releaseJson
+                if (json == null) {
+                    val msg = when (lastHttpCode) {
+                        404 -> "Belum ada Release di GitHub ($cleanRepo) atau repositori bersifat Private."
+                        403, 429 -> "Batas permintaan GitHub API tercapai (HTTP $lastHttpCode). Coba lagi sebentar atau buka halaman Releases langsung."
+                        else -> "Gagal memeriksa GitHub Releases (HTTP $lastHttpCode)."
+                    }
+                    return@withContext com.example.model.GitHubReleaseInfo(
+                        repository = cleanRepo,
                         installedTag = installedTag,
-                        latestTag = latestTag,
-                        releaseTitle = title,
-                        releaseNotes = notes,
-                        publishedAt = publishedAt,
-                        htmlUrl = htmlUrl,
-                        apkUrl = apkUrl,
-                        apkName = apkName,
-                        apkSizeMb = apkSizeMb,
-                        expectedSha256 = expectedSha256,
-                        sha256AssetName = shaName,
-                        allowDowngrade = allowDowngrade
+                        htmlReleaseUrl = fallbackReleasesUrl,
+                        isChecking = false,
+                        statusMessage = msg,
+                        lastCheckedMs = System.currentTimeMillis()
                     )
                 }
+
+                val latestTag = json.optString("tag_name", "").trim()
+                val title = json.optString("name", latestTag).trim()
+                val notes = json.optString("body", "").trim()
+                val publishedAt = json.optString("published_at", "").replace("T", " ").removeSuffix("Z")
+                val htmlUrl = json.optString("html_url", fallbackReleasesUrl)
+
+                val assetSelection = selectBestReleaseAssets(json.optJSONArray("assets"))
+                val apkUrl = assetSelection.apkUrl
+                val apkName = assetSelection.apkName
+                val apkSizeMb = assetSelection.apkSizeMb
+                val shaUrl = assetSelection.shaUrl
+                val shaName = assetSelection.shaName
+
+                var expectedSha256 = ""
+                if (shaUrl.isNotBlank() && isTrustedOtaDownloadUrl(shaUrl)) {
+                    runCatching {
+                        val shaReq = Request.Builder()
+                            .url(shaUrl)
+                            .header("User-Agent", "HUB-SmartPatternEnginePro/1.0 (Android OTA Updater)")
+                            .get()
+                            .build()
+                        okHttpClient.newCall(shaReq).execute().use { shaResp ->
+                            if (shaResp.isSuccessful) {
+                                val shaBody = shaResp.body?.string().orEmpty()
+                                expectedSha256 = SHA256_HEX_REGEX.find(shaBody)?.groupValues?.get(1).orEmpty().lowercase(Locale.US)
+                            }
+                        }
+                    }
+                }
+                if (expectedSha256.isBlank()) {
+                    expectedSha256 = SHA256_HEX_REGEX.find(notes)?.groupValues?.get(1).orEmpty().lowercase(Locale.US)
+                }
+
+                evaluateReleaseMetadata(
+                    cleanRepo = cleanRepo,
+                    allowedRepos = allowedRepos,
+                    installedTag = installedTag,
+                    latestTag = latestTag,
+                    releaseTitle = title,
+                    releaseNotes = notes,
+                    publishedAt = publishedAt,
+                    htmlUrl = htmlUrl,
+                    apkUrl = apkUrl,
+                    apkName = apkName,
+                    apkSizeMb = apkSizeMb,
+                    expectedSha256 = expectedSha256,
+                    sha256AssetName = shaName,
+                    allowDowngrade = allowDowngrade
+                )
             } catch (e: Exception) {
                 com.example.model.GitHubReleaseInfo(
                     repository = cleanRepo,
                     installedTag = installedTag,
+                    htmlReleaseUrl = fallbackReleasesUrl,
                     isChecking = false,
-                    statusMessage = "Gagal terhubung ke GitHub API: ${e.message ?: "Periksa koneksi internet"}"
+                    statusMessage = "Gagal terhubung ke GitHub API: ${e.message ?: "Periksa koneksi internet"}",
+                    lastCheckedMs = System.currentTimeMillis()
                 )
             }
         }
