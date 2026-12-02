@@ -15,6 +15,8 @@ import com.example.data.local.HubDatabase
 import com.example.data.local.UserPreferencesManager
 import com.example.data.remote.LiveMarketAndNewsService
 import com.example.domain.IndicatorAndConfluenceEngines
+import com.example.domain.Mql5ConfigParams
+import com.example.domain.Mql5IndicatorCodeGenerator
 import com.example.domain.SystemDiagnosticGuard
 import com.example.domain.SystemDiagnosticReport
 import com.example.model.AnalyticalVerdict
@@ -687,5 +689,121 @@ class AuditVerificationTest {
     private fun NewsEngineScreen_smokeCheck(analysis: com.example.model.CompleteHubAnalysis): Boolean {
         return analysis.newsEngine.status == NewsDataStatus.OFFLINE_EMPTY &&
             analysis.confluenceChecklist.size == 10
+    }
+
+    // 14. Breakout probability strictly totals 100% and handles tight S/R or non-finite inputs safely
+    @Test
+    fun test14_breakoutProbability_alwaysSumsTo100AndGuardsNonFiniteInputs() {
+        val bars = buildBullishBars(90)
+        val tightReport = IndicatorAndConfluenceEngines.computeBreakoutProbability(
+            bars = bars,
+            atr14 = 10.0,
+            nearestSupport = bars[1].close - 0.1,
+            nearestResistance = bars[1].close + 0.1
+        )
+        assertEquals(
+            100,
+            tightReport.bullishBreakoutProbPct + tightReport.bearishBreakdownProbPct + tightReport.rangeBoundHoldProbPct
+        )
+        assertTrue(tightReport.bullishBreakoutProbPct in 5..80)
+        assertTrue(tightReport.bearishBreakdownProbPct in 5..80)
+        assertTrue(tightReport.rangeBoundHoldProbPct >= 10)
+
+        val nanReport = IndicatorAndConfluenceEngines.computeBreakoutProbability(
+            bars = bars,
+            atr14 = Double.NaN,
+            nearestSupport = Double.NEGATIVE_INFINITY,
+            nearestResistance = Double.NaN
+        )
+        assertTrue(nanReport.historicalAtr.isFinite())
+        assertTrue(nanReport.supportPrice.isFinite())
+        assertTrue(nanReport.resistancePrice.isFinite())
+        assertEquals(
+            100,
+            nanReport.bullishBreakoutProbPct + nanReport.bearishBreakdownProbPct + nanReport.rangeBoundHoldProbPct
+        )
+    }
+
+    // 15. Position risk calculator rejects NaN/Infinity and inverted broker volume bounds
+    @Test
+    fun test15_positionRiskCalculator_rejectsNonFiniteInputsAndInvertedBrokerBounds() {
+        val calcNan = IndicatorAndConfluenceEngines.calculatePositionRisk(
+            symbol = MarketSymbol.XAUUSD,
+            provider = OnlineDataProvider.ELEV8_METAAPI,
+            balanceDollars = Double.NaN,
+            riskPercentage = Double.POSITIVE_INFINITY,
+            entryPrice = Double.NaN,
+            stopLossPrice = Double.NaN,
+            target1Price = Double.NaN,
+            target2Price = Double.NaN,
+            brokerSpec = BrokerContractSpec(
+                brokerSymbol = "XAUUSD.sml",
+                accountCurrency = "USD",
+                contractSize = 100.0,
+                tickSize = 0.01,
+                tickValue = 1.0,
+                minVolume = 5.0,
+                maxVolume = 1.0, // Inverted bounds from malformed feed
+                volumeStep = 0.01,
+                isBrokerVerified = true
+            )
+        )
+        assertTrue(calcNan.calculatedSize.isFinite())
+        assertTrue(calcNan.riskAmountDollars.isFinite())
+        assertTrue(calcNan.actualSlLossDollars.isFinite())
+        assertTrue(calcNan.estimatedProfitTp1.isFinite())
+        assertFalse(calcNan.formattedSize.contains("NaN"))
+        assertFalse(calcNan.formattedSize.contains("Infinity"))
+    }
+
+    // 16. OTA URL checks enforce allowed repository path and reject untrusted GitHub repos/userinfo tricks
+    @Test
+    fun test16_otaUrlAndMetaApiAccountIdValidation_blocksUntrustedReposAndTraversal() {
+        assertFalse(
+            LiveMarketAndNewsService.isTrustedOtaDownloadUrl(
+                "https://github.com/attacker-user/evil-repo/releases/download/v1.0.0/evil.apk"
+            )
+        )
+        assertFalse(
+            LiveMarketAndNewsService.isTrustedOtaDownloadUrl(
+                "https://attacker@github.com/deckyp5758-eng/Pattern-PRO/releases/download/v1.1.3/app.apk"
+            )
+        )
+        assertTrue(
+            LiveMarketAndNewsService.isTrustedOtaReleasePageUrl(
+                "https://github.com/deckyp5758-eng/Pattern-PRO/releases/tag/v1.1.3"
+            )
+        )
+        assertFalse(
+            LiveMarketAndNewsService.isTrustedOtaReleasePageUrl(
+                "https://github.com/attacker/evil/releases"
+            )
+        )
+        assertFalse(LiveMarketAndNewsService.isValidMetaApiAccountId("../etc/passwd"))
+        assertFalse(LiveMarketAndNewsService.isValidMetaApiAccountId("acc-123?admin=true"))
+        assertTrue(LiveMarketAndNewsService.isValidMetaApiAccountId("2f0cba6a-da2e-415f-9b81-1234567890ab"))
+    }
+
+    // 17. MQL5 generator sanitizes brokerSuffix against quote/newline injection
+    @Test
+    fun test17_mql5Generator_sanitizesBrokerSuffix() {
+        val bars = buildBullishBars(90)
+        val analysis = IndicatorAndConfluenceEngines.buildCompleteAnalysis(
+            symbol = MarketSymbol.XAUUSD,
+            brokerSuffix = ".sml",
+            activeTimeframe = Timeframe.M15,
+            activeBars = bars,
+            allTimeframeBars = Timeframe.entries.associateWith { bars },
+            isLiveFeed = true,
+            feedSourceName = "Elev8",
+            newsArticles = emptyList(),
+            isLiveRss = false
+        )
+        val generated = Mql5IndicatorCodeGenerator.generateMq5Source(
+            config = Mql5ConfigParams(brokerSuffix = ".sml\";\nComment(\"hack\"); //"),
+            analysis = analysis
+        )
+        assertTrue(generated.contains("""input string InpBrokerSuffix      = ".smlCommenthack";"""))
+        assertFalse(generated.contains("Comment(\"hack\")"))
     }
 }

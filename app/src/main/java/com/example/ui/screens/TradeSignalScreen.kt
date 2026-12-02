@@ -107,7 +107,7 @@ fun TradeSignalScreen(
     var selectedRiskPct by remember { mutableStateOf(riskPercentage) }
 
     LaunchedEffect(accountBalanceDollars, riskPercentage) {
-        val currentVal = balanceInput.toDoubleOrNull()
+        val currentVal = balanceInput.toDoubleOrNull()?.takeIf { it.isFinite() }
         if (currentVal == null || abs(currentVal - accountBalanceDollars) > 0.01) {
             balanceInput = if (accountBalanceDollars % 1.0 == 0.0) {
                 accountBalanceDollars.toInt().toString()
@@ -118,7 +118,7 @@ fun TradeSignalScreen(
         selectedRiskPct = riskPercentage
     }
 
-    val balanceNum = balanceInput.toDoubleOrNull() ?: accountBalanceDollars
+    val balanceNum = balanceInput.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: accountBalanceDollars
     val riskAmountDollars = balanceNum * (selectedRiskPct / 100.0)
 
     val isBuy = analysis.verdict in listOf(
@@ -628,10 +628,8 @@ fun TradeSignalScreen(
                             value = balanceInput,
                             onValueChange = { newText ->
                                 balanceInput = newText
-                                newText.toDoubleOrNull()?.let { parsed ->
-                                    if (parsed >= 10.0) {
-                                        onRiskPreferencesChanged(parsed, selectedRiskPct)
-                                    }
+                                newText.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 10.0 }?.let { parsed ->
+                                    onRiskPreferencesChanged(parsed, selectedRiskPct)
                                 }
                             },
                             label = { Text("Modal Akun ($)") },
@@ -840,18 +838,23 @@ fun TradeSignalScreen(
             val isHighProb = passedCount >= 5
             val isModerate = passedCount in 3..4
             val gateColor = when {
+                isStandby -> NeutralAmber
                 isHighProb -> BullishEmerald
                 isModerate -> NeutralAmber
                 else -> BearishCrimson
             }
             val gateBadgeText = when {
-                isHighProb -> "SIAP EKSEKUSI MT5 (VERIFIED)"
+                isStandby && isHighProb -> "STANDBY • TUNGGU KONFIRMASI"
+                isStandby -> "FILTER AKTIF • STANDBY"
+                isHighProb && isMt5LotFeed -> "SIAP EKSEKUSI MT5 (VERIFIED)"
+                isHighProb -> "KONFLUENSI KUAT (${selectedProvider.shortLabel})"
                 isModerate -> "SELEKTIF • KURANGI LOT"
                 else -> "FILTER AKTIF • JANGAN ENTRY"
             }
             val gateAdvice = when {
-                isHighProb -> "✓ 5+ Kriteria Terpenuhi: Konfluensi kuantitatif memenuhi standar institusi berprobabilitas tinggi."
-                isModerate -> "⚠️ Konfluensi Moderat: Disarankan kurangi lot 50% atau tunggu retest level Support/Resistance."
+                isStandby -> "⏳ Sinyal sedang STANDBY/Koreksi: Tunggu candle tutup [1] mengonfirmasi arah BUY atau SELL sebelum memasang order."
+                isHighProb -> "✓ 5+ Kriteria Terpenuhi: Konfluensi kuantitatif memenuhi standar disiplin berprobabilitas tinggi."
+                isModerate -> "⚠️ Konfluensi Moderat: Disarankan kurangi ukuran posisi 50% atau tunggu retest level Support/Resistance."
                 else -> "🛑 Konfluensi Lemah: Pasar rawan sideways / pembalikan mendadak. Lindungi modal Anda."
             }
 

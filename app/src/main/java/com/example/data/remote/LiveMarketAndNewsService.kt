@@ -292,7 +292,7 @@ class LiveMarketAndNewsService(
     fun isMetaApiConfigured(): Boolean {
         val accId = getMetaApiAccountId()
         val token = getMetaApiAuthToken()
-        return accId.isNotEmpty() &&
+        return isValidMetaApiAccountId(accId) &&
             accId != "YOUR_METAAPI_ACCOUNT_ID" &&
             token.isNotEmpty() &&
             token != "YOUR_METAAPI_AUTH_TOKEN"
@@ -487,6 +487,15 @@ class LiveMarketAndNewsService(
 
         val accountId = getMetaApiAccountId()
         val authToken = getMetaApiAuthToken()
+        if (!isValidMetaApiAccountId(accountId)) {
+            return@withPermit RatesFetchOutcome.Error(
+                provider = OnlineDataProvider.ELEV8_METAAPI,
+                endpointUrl = defaultUrl,
+                httpStatusCode = 400,
+                errorMessage = "Format Account ID MetaApi tidak valid. Pastikan hanya berisi huruf, angka, tanda hubung (-), atau titik.",
+                failedAtMs = fetchTimeMs
+            )
+        }
         val autoRegion = discoverMetaApiRegionIfNeeded(accountId, authToken)
         val regionsToTry = listOfNotNull(autoRegion, getMetaApiRegion(), "new-york", "london", "singapore", "vint-hill").distinct()
         val tfParam = timeframe.binanceInterval
@@ -647,6 +656,7 @@ class LiveMarketAndNewsService(
         val rawHigh = obj.optDouble("high", -1.0)
         val rawLow = obj.optDouble("low", -1.0)
         val close = obj.optDouble("close", -1.0)
+        if (!open.isFinite() || !rawHigh.isFinite() || !rawLow.isFinite() || !close.isFinite()) return null
         if (open <= 0.0 || close <= 0.0 || rawHigh <= 0.0 || rawLow <= 0.0) return null
 
         val high = maxOf(rawHigh, open, close)
@@ -696,13 +706,17 @@ class LiveMarketAndNewsService(
         val rawChronological = mutableListOf<Mt5RateBar>()
         val total = array.length()
         for (i in 0 until total) {
-            val item = array.getJSONArray(i)
-            val openTimeMs = item.getLong(0)
-            val open = item.getString(1).toDoubleOrNull() ?: continue
-            val high = item.getString(2).toDoubleOrNull() ?: continue
-            val low = item.getString(3).toDoubleOrNull() ?: continue
-            val close = item.getString(4).toDoubleOrNull() ?: continue
-            val volDouble = item.getString(5).toDoubleOrNull() ?: 1.0
+            val item = array.optJSONArray(i) ?: continue
+            if (item.length() < 6) continue
+            val openTimeMs = item.optLong(0, 0L)
+            if (openTimeMs <= 0L) continue
+            val open = item.getString(1).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rawHigh = item.getString(2).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rawLow = item.getString(3).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val close = item.getString(4).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val high = maxOf(rawHigh, open, close)
+            val low = minOf(rawLow, open, close)
+            val volDouble = item.getString(5).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
             val tradesCount = item.optLong(8, (volDouble * 10).toLong()).coerceAtLeast(1L)
             val spreadPts = computeRealSpreadEstimate(high, low, symbol)
 
@@ -753,15 +767,19 @@ class LiveMarketAndNewsService(
 
         for (i in startIdx until count) {
             if (opens.isNull(i) || highs.isNull(i) || lows.isNull(i) || closes.isNull(i)) continue
-            val timeSec = timestamps.getLong(i)
-            val open = opens.getDouble(i)
-            val high = highs.getDouble(i)
-            val low = lows.getDouble(i)
-            val close = closes.getDouble(i)
-            if (open <= 0.0 || close <= 0.0) continue
+            val timeSec = timestamps.optLong(i, 0L)
+            if (timeSec <= 0L) continue
+            val open = opens.optDouble(i, -1.0)
+            val rawHigh = highs.optDouble(i, -1.0)
+            val rawLow = lows.optDouble(i, -1.0)
+            val close = closes.optDouble(i, -1.0)
+            if (!open.isFinite() || !rawHigh.isFinite() || !rawLow.isFinite() || !close.isFinite()) continue
+            if (open <= 0.0 || rawHigh <= 0.0 || rawLow <= 0.0 || close <= 0.0) continue
 
-            val rawVol = if (volumes != null && !volumes.isNull(i)) volumes.getLong(i) else 0L
-            val rangeTicks = ((high - low) / symbol.pointSize).roundToInt().toLong().coerceAtLeast(15L)
+            val high = maxOf(rawHigh, open, close)
+            val low = minOf(rawLow, open, close)
+            val rawVol = if (volumes != null && !volumes.isNull(i)) volumes.optLong(i, 0L).coerceAtLeast(0L) else 0L
+            val rangeTicks = ((high - low) / symbol.pointSize).takeIf { it.isFinite() }?.roundToInt()?.toLong()?.coerceAtLeast(15L) ?: 15L
             val tickVol = if (rawVol > 0L) rawVol else rangeTicks
             val spreadPts = computeRealSpreadEstimate(high, low, symbol)
 
@@ -808,13 +826,17 @@ class LiveMarketAndNewsService(
         val startIdx = (count - 500).coerceAtLeast(0)
 
         for (i in startIdx until count) {
-            val item = array.getJSONArray(i)
-            val timeSec = item.getLong(0)
-            val open = item.getString(1).toDoubleOrNull() ?: continue
-            val high = item.getString(2).toDoubleOrNull() ?: continue
-            val low = item.getString(3).toDoubleOrNull() ?: continue
-            val close = item.getString(4).toDoubleOrNull() ?: continue
-            val volDouble = item.getString(6).toDoubleOrNull() ?: 1.0
+            val item = array.optJSONArray(i) ?: continue
+            if (item.length() < 7) continue
+            val timeSec = item.optLong(0, 0L)
+            if (timeSec <= 0L) continue
+            val open = item.getString(1).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rawHigh = item.getString(2).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rawLow = item.getString(3).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val close = item.getString(4).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val high = maxOf(rawHigh, open, close)
+            val low = minOf(rawLow, open, close)
+            val volDouble = item.getString(6).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
             val tradeCount = item.optLong(7, 15L).coerceAtLeast(1L)
             val spreadPts = computeRealSpreadEstimate(high, low, symbol)
 
@@ -851,13 +873,15 @@ class LiveMarketAndNewsService(
         for (i in 0 until count) {
             val item = array.optJSONArray(i) ?: continue
             if (item.length() < 6) continue
-            val timeSec = item.getLong(0) / 1000L
-            val open = item.getDouble(1)
-            val close = item.getDouble(2)
-            val rawHigh = item.getDouble(3)
-            val rawLow = item.getDouble(4)
-            val volDouble = item.getDouble(5)
-            if (open <= 0.0 || close <= 0.0) continue
+            val timeSec = item.optLong(0, 0L) / 1000L
+            if (timeSec <= 0L) continue
+            val open = item.optDouble(1, -1.0)
+            val close = item.optDouble(2, -1.0)
+            val rawHigh = item.optDouble(3, -1.0)
+            val rawLow = item.optDouble(4, -1.0)
+            val volDouble = item.optDouble(5, 1.0).takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
+            if (!open.isFinite() || !close.isFinite() || !rawHigh.isFinite() || !rawLow.isFinite()) continue
+            if (open <= 0.0 || close <= 0.0 || rawHigh <= 0.0 || rawLow <= 0.0) continue
 
             val high = maxOf(rawHigh, open, close)
             val low = minOf(rawLow, open, close)
@@ -900,13 +924,12 @@ class LiveMarketAndNewsService(
         for (i in 0 until dataArr.length()) {
             val item = dataArr.optJSONArray(i) ?: continue
             if (item.length() < 6) continue
-            val timeSec = item.getString(0).toLongOrNull()?.div(1000L) ?: continue
-            val rOpen = item.getString(1).toDoubleOrNull() ?: continue
-            val rHigh = item.getString(2).toDoubleOrNull() ?: continue
-            val rLow = item.getString(3).toDoubleOrNull() ?: continue
-            val rClose = item.getString(4).toDoubleOrNull() ?: continue
-            val rVol = item.getString(5).toDoubleOrNull() ?: 1.0
-            if (rOpen <= 0.0 || rHigh <= 0.0 || rLow <= 0.0 || rClose <= 0.0) continue
+            val timeSec = item.getString(0).toLongOrNull()?.div(1000L)?.takeIf { it > 0L } ?: continue
+            val rOpen = item.getString(1).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rHigh = item.getString(2).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rLow = item.getString(3).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rClose = item.getString(4).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rVol = item.getString(5).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
 
             val open = if (isInvertedPair) 1.0 / rOpen else rOpen
             val close = if (isInvertedPair) 1.0 / rClose else rClose
@@ -950,13 +973,12 @@ class LiveMarketAndNewsService(
         for (i in 0 until dataArr.length()) {
             val item = dataArr.optJSONArray(i) ?: continue
             if (item.length() < 6) continue
-            val timeSec = item.getString(0).toLongOrNull() ?: continue
-            val rOpen = item.getString(1).toDoubleOrNull() ?: continue
-            val rClose = item.getString(2).toDoubleOrNull() ?: continue
-            val rHigh = item.getString(3).toDoubleOrNull() ?: continue
-            val rLow = item.getString(4).toDoubleOrNull() ?: continue
-            val rVol = item.getString(5).toDoubleOrNull() ?: 1.0
-            if (rOpen <= 0.0 || rHigh <= 0.0 || rLow <= 0.0 || rClose <= 0.0) continue
+            val timeSec = item.getString(0).toLongOrNull()?.takeIf { it > 0L } ?: continue
+            val rOpen = item.getString(1).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rClose = item.getString(2).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rHigh = item.getString(3).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rLow = item.getString(4).toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val rVol = item.getString(5).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
 
             val open = if (isInvertedPair) 1.0 / rOpen else rOpen
             val close = if (isInvertedPair) 1.0 / rClose else rClose
@@ -1130,7 +1152,7 @@ class LiveMarketAndNewsService(
         val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
 
         for (i in 0 until array.length()) {
-            val obj = array.getJSONObject(i)
+            val obj = array.optJSONObject(i) ?: continue
             val country = obj.optString("country", "")
             if (country !in listOf("USD", "EUR", "ALL")) continue
 
@@ -1275,12 +1297,15 @@ class LiveMarketAndNewsService(
     }
 
     private fun computeRealSpreadEstimate(high: Double, low: Double, symbol: MarketSymbol): Int {
-        val barPts = ((high - low) / symbol.pointSize).roundToInt().coerceAtLeast(1)
+        if (!high.isFinite() || !low.isFinite() || high < low) return symbol.defaultSpreadPoints
+        val barPts = ((high - low) / symbol.pointSize).takeIf { it.isFinite() }?.roundToInt()?.coerceAtLeast(1)
+            ?: return symbol.defaultSpreadPoints
         val est = (barPts * 0.06).roundToInt()
         return est.coerceIn(symbol.defaultSpreadPoints / 2, symbol.defaultSpreadPoints * 3)
     }
 
     private fun roundToDigits(value: Double, digits: Int): Double {
+        if (!value.isFinite()) return 0.0
         var factor = 1.0
         repeat(digits) { factor *= 10.0 }
         return (value * factor).roundToInt() / factor
@@ -1289,6 +1314,7 @@ class LiveMarketAndNewsService(
     companion object {
         const val OFFICIAL_GITHUB_REPO = "deckyp5758-eng/Pattern-PRO"
         private val REPO_SLUG_REGEX = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
+        private val METAAPI_ACCOUNT_ID_REGEX = Regex("""^[A-Za-z0-9._-]{3,128}$""")
         private val SEMVER_REGEX = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$""")
         private val SHA256_HEX_REGEX = Regex("""\b([0-9a-fA-F]{64})\b""")
         private val ALLOWED_OTA_HOSTS = setOf(
@@ -1296,6 +1322,22 @@ class LiveMarketAndNewsService(
             "objects.githubusercontent.com",
             "release-assets.githubusercontent.com"
         )
+
+        fun isValidMetaApiAccountId(accountId: String): Boolean {
+            val clean = accountId.trim()
+            if (!METAAPI_ACCOUNT_ID_REGEX.matches(clean)) return false
+            if (clean.contains("..")) return false
+            return true
+        }
+
+        fun defaultAllowedOtaRepos(): Set<String> {
+            val buildRepo = runCatching { normalizeRepoSlug(BuildConfig.GITHUB_REPOSITORY) }.getOrDefault("")
+            return if (REPO_SLUG_REGEX.matches(buildRepo) && !buildRepo.startsWith("YOUR_GITHUB_USER")) {
+                setOf(OFFICIAL_GITHUB_REPO, buildRepo)
+            } else {
+                setOf(OFFICIAL_GITHUB_REPO)
+            }
+        }
 
         fun maskCredentialId(id: String): String {
             val clean = id.trim()
@@ -1347,12 +1389,44 @@ class LiveMarketAndNewsService(
             return cand.third.compareTo(inst.third)
         }
 
-        fun isTrustedOtaDownloadUrl(url: String): Boolean {
+        fun isTrustedOtaDownloadUrl(
+            url: String,
+            allowedRepos: Set<String> = defaultAllowedOtaRepos()
+        ): Boolean {
             if (url.isBlank()) return false
             return runCatching {
                 val uri = URI(url.trim())
                 val host = uri.host?.lowercase(Locale.US).orEmpty()
-                uri.scheme.equals("https", ignoreCase = true) && host in ALLOWED_OTA_HOSTS
+                if (!uri.scheme.equals("https", ignoreCase = true)) return@runCatching false
+                if (!uri.userInfo.isNullOrEmpty()) return@runCatching false
+                if (host !in ALLOWED_OTA_HOSTS) return@runCatching false
+                val path = uri.path.orEmpty()
+                if (host == "github.com") {
+                    allowedRepos.any { repo ->
+                        path.startsWith("/$repo/releases/", ignoreCase = true)
+                    }
+                } else {
+                    path.isNotBlank()
+                }
+            }.getOrDefault(false)
+        }
+
+        fun isTrustedOtaReleasePageUrl(
+            url: String,
+            allowedRepos: Set<String> = defaultAllowedOtaRepos()
+        ): Boolean {
+            if (url.isBlank()) return false
+            return runCatching {
+                val uri = URI(url.trim())
+                val host = uri.host?.lowercase(Locale.US).orEmpty()
+                if (!uri.scheme.equals("https", ignoreCase = true)) return@runCatching false
+                if (!uri.userInfo.isNullOrEmpty()) return@runCatching false
+                if (host != "github.com") return@runCatching false
+                val path = uri.path.orEmpty()
+                allowedRepos.any { repo ->
+                    path.equals("/$repo/releases", ignoreCase = true) ||
+                        path.startsWith("/$repo/releases/", ignoreCase = true)
+                }
             }.getOrDefault(false)
         }
 
@@ -1395,7 +1469,7 @@ class LiveMarketAndNewsService(
                 )
             }
 
-            if (!isTrustedOtaDownloadUrl(apkUrl)) {
+            if (!isTrustedOtaDownloadUrl(apkUrl, allowedRepos)) {
                 return com.example.model.GitHubReleaseInfo(
                     repository = cleanRepo,
                     installedTag = installedTag,
@@ -1749,7 +1823,7 @@ class LiveMarketAndNewsService(
                 val shaName = assetSelection.shaName
 
                 var expectedSha256 = ""
-                if (shaUrl.isNotBlank() && isTrustedOtaDownloadUrl(shaUrl)) {
+                if (shaUrl.isNotBlank() && isTrustedOtaDownloadUrl(shaUrl, allowedRepos)) {
                     runCatching {
                         val shaReq = Request.Builder()
                             .url(shaUrl)

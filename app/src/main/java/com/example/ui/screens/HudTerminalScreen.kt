@@ -1032,6 +1032,7 @@ fun HudTerminalScreen(
                             value = formatSupp,
                             subText = "Batas Pantulan Bawah",
                             borderColor = BullishEmerald,
+                            isBrokerMt5Feed = isBrokerFeed,
                             testTag = "chart_copy_support",
                             modifier = Modifier.weight(1f)
                         )
@@ -1040,6 +1041,7 @@ fun HudTerminalScreen(
                             value = formatRes,
                             subText = "Batas Penolakan Atas",
                             borderColor = BearishCrimson,
+                            isBrokerMt5Feed = isBrokerFeed,
                             testTag = "chart_copy_resistance",
                             modifier = Modifier.weight(1f)
                         )
@@ -1055,6 +1057,7 @@ fun HudTerminalScreen(
                                 value = formatSl,
                                 subText = "Toleransi $riskDistance pt",
                                 borderColor = NeutralAmber,
+                                isBrokerMt5Feed = isBrokerFeed,
                                 testTag = "chart_copy_sl",
                                 modifier = Modifier.weight(1f)
                             )
@@ -1063,6 +1066,7 @@ fun HudTerminalScreen(
                                 value = formatTp,
                                 subText = "Target $rewardDistance pt",
                                 borderColor = CyanSecondary,
+                                isBrokerMt5Feed = isBrokerFeed,
                                 testTag = "chart_copy_tp",
                                 modifier = Modifier.weight(1f)
                             )
@@ -1702,6 +1706,7 @@ private fun LevelCopyBox(
     value: String,
     subText: String,
     borderColor: androidx.compose.ui.graphics.Color,
+    isBrokerMt5Feed: Boolean = false,
     testTag: String = "",
     modifier: Modifier = Modifier
 ) {
@@ -1716,9 +1721,14 @@ private fun LevelCopyBox(
             .clip(RoundedCornerShape(12.dp))
             .clickable {
                 clipboardManager.setText(AnnotatedString(value))
+                val suffix = if (isBrokerMt5Feed) {
+                    "(Siap di-paste ke MetaTrader 5)"
+                } else {
+                    "(Level referensi tersalin)"
+                }
                 Toast.makeText(
                     context,
-                    "✓ $title tersalin: $value (Siap di-paste ke MetaTrader 5)",
+                    "✓ $title tersalin: $value $suffix",
                     Toast.LENGTH_SHORT
                 ).show()
             }

@@ -535,10 +535,16 @@ object IndicatorAndConfluenceEngines {
             if (mtfReport.htfBias == PatternBias.BEARISH) bearPoints += 6
         }
 
-        // 8. Bobot Smart Money FVG & Order Block (6 poin)
+        // 8. Bobot Smart Money FVG & Order Block (6 poin) — atributkan hanya ke tipe FVG yang benar-benar dimasuki bar1.close
         if (smartMoneyReport.closedBar1InFvg) {
-            if (bar1.isBullish || smartMoneyReport.nearestBullishFvg != null) bullPoints += 6
-            if (bar1.isBearish || smartMoneyReport.nearestBearishFvg != null) bearPoints += 6
+            val inBullFvg = smartMoneyReport.activeFvgs.any {
+                it.type.isBullish && bar1.close in it.bottomPrice..it.topPrice
+            } || (smartMoneyReport.nearestBullishFvg?.let { bar1.close in it.bottomPrice..it.topPrice } == true)
+            val inBearFvg = smartMoneyReport.activeFvgs.any {
+                !it.type.isBullish && bar1.close in it.bottomPrice..it.topPrice
+            } || (smartMoneyReport.nearestBearishFvg?.let { bar1.close in it.bottomPrice..it.topPrice } == true)
+            if (inBullFvg) bullPoints += 6
+            if (inBearFvg) bearPoints += 6
         }
 
         // 9. Bobot Keselarasan HTF Trend Alignment Guard (5 poin, memakai enum, bukan string)
@@ -827,12 +833,25 @@ object IndicatorAndConfluenceEngines {
         target2Price: Double,
         brokerSpec: BrokerContractSpec? = null
     ): LotRiskCalculation {
-        val safeBalance = balanceDollars.coerceAtLeast(0.0)
-        val safeRiskPct = riskPercentage.coerceIn(0.1, 100.0)
+        val safeBalance = balanceDollars.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val safeRiskPct = riskPercentage.takeIf { it.isFinite() }?.coerceIn(0.1, 100.0) ?: 1.0
+        val safeEntry = entryPrice.takeIf { it.isFinite() && it > 0.0 }
+        val safeStop = stopLossPrice.takeIf { it.isFinite() && it > 0.0 }
+        val safeTp1 = target1Price.takeIf { it.isFinite() && it > 0.0 }
+        val safeTp2 = target2Price.takeIf { it.isFinite() && it > 0.0 }
+
         val targetRiskDollars = safeBalance * (safeRiskPct / 100.0)
-        val slDistPrice = abs(entryPrice - stopLossPrice).coerceAtLeast(symbol.pointSize)
-        val tp1Ratio = (abs(target1Price - entryPrice) / slDistPrice).coerceAtLeast(0.0)
-        val tp2Ratio = (abs(target2Price - entryPrice) / slDistPrice).coerceAtLeast(0.0)
+        val slDistPrice = if (safeEntry != null && safeStop != null) {
+            abs(safeEntry - safeStop).coerceAtLeast(symbol.pointSize)
+        } else {
+            symbol.pointSize
+        }
+        val tp1Ratio = if (safeEntry != null && safeTp1 != null) {
+            (abs(safeTp1 - safeEntry) / slDistPrice).coerceAtLeast(0.0)
+        } else 0.0
+        val tp2Ratio = if (safeEntry != null && safeTp2 != null) {
+            (abs(safeTp2 - safeEntry) / slDistPrice).coerceAtLeast(0.0)
+        } else 0.0
 
         if (!provider.isBrokerNativeFeed) {
             val indicativeUnits = (targetRiskDollars / slDistPrice).coerceAtLeast(0.0)
@@ -850,12 +869,18 @@ object IndicatorAndConfluenceEngines {
             )
         }
 
-        if (brokerSpec != null && brokerSpec.isBrokerVerified && brokerSpec.tickSize > 0.0 && brokerSpec.tickValue > 0.0) {
+        if (brokerSpec != null &&
+            brokerSpec.isBrokerVerified &&
+            brokerSpec.tickSize.isFinite() && brokerSpec.tickSize > 0.0 &&
+            brokerSpec.tickValue.isFinite() && brokerSpec.tickValue > 0.0
+        ) {
             val lossPerLot = ((slDistPrice / brokerSpec.tickSize) * brokerSpec.tickValue).coerceAtLeast(0.01)
-            val step = brokerSpec.volumeStep.coerceAtLeast(0.01)
+            val step = brokerSpec.volumeStep.takeIf { it.isFinite() && it > 0.0 }?.coerceAtLeast(0.01) ?: 0.01
+            val safeMinVol = brokerSpec.minVolume.takeIf { it.isFinite() && it > 0.0 } ?: 0.01
+            val safeMaxVol = brokerSpec.maxVolume.takeIf { it.isFinite() && it >= safeMinVol } ?: maxOf(safeMinVol, 100.0)
             val rawLots = targetRiskDollars / lossPerLot
             val steppedLots = (floor(rawLots / step) * step)
-                .coerceIn(brokerSpec.minVolume, brokerSpec.maxVolume)
+                .coerceIn(safeMinVol, safeMaxVol)
             val actualLoss = steppedLots * lossPerLot
             return LotRiskCalculation(
                 calculatedSize = steppedLots,
@@ -905,11 +930,13 @@ object IndicatorAndConfluenceEngines {
             barIndex = 0, timeEpochSec = 0, open = 2600.0, high = 2605.0, low = 2595.0, close = 2600.0,
             tickVolume = 100, realVolume = 1000, spread = 20
         )
-        val currentPrice = bar1.close
-        val safeAtr = atr14.coerceAtLeast(0.01)
+        val currentPrice = bar1.close.takeIf { it.isFinite() && it > 0.0 } ?: 2600.0
+        val safeAtr = atr14.takeIf { it.isFinite() }?.coerceAtLeast(0.01) ?: 0.01
+        val safeResistance = nearestResistance.takeIf { it.isFinite() && it > 0.0 } ?: (currentPrice + safeAtr * 1.5)
+        val safeSupport = nearestSupport.takeIf { it.isFinite() && it > 0.0 } ?: (currentPrice - safeAtr * 1.5)
 
-        val distToRes = (nearestResistance - currentPrice).coerceAtLeast(0.001)
-        val distToSupp = (currentPrice - nearestSupport).coerceAtLeast(0.001)
+        val distToRes = (safeResistance - currentPrice).coerceAtLeast(0.001)
+        val distToSupp = (currentPrice - safeSupport).coerceAtLeast(0.001)
 
         val distToResAtr = distToRes / safeAtr
         val distToSuppAtr = distToSupp / safeAtr
@@ -928,19 +955,27 @@ object IndicatorAndConfluenceEngines {
             )
         }.reversed()
 
-        // Bobot probabilitas breakout berbasis jarak ATR dan posisi harga
+        // Bobot probabilitas breakout berbasis jarak ATR dan posisi harga (dijamin total == 100%)
         val bullRaw = (48.0 / (distToResAtr + 0.65)).coerceIn(10.0, 75.0)
         val bearRaw = (48.0 / (distToSuppAtr + 0.65)).coerceIn(10.0, 75.0)
         val rangeRaw = (50.0 * (distToResAtr + distToSuppAtr) / 2.0).coerceIn(20.0, 60.0)
 
-        val total = bullRaw + bearRaw + rangeRaw
-        val bullPct = ((bullRaw / total) * 100).toInt().coerceIn(5, 80)
-        val bearPct = ((bearRaw / total) * 100).toInt().coerceIn(5, 80)
+        val total = (bullRaw + bearRaw + rangeRaw).coerceAtLeast(1e-6)
+        var bullPct = ((bullRaw / total) * 100).roundToInt().coerceIn(5, 80)
+        var bearPct = ((bearRaw / total) * 100).roundToInt().coerceIn(5, 80)
+        if (bullPct + bearPct > 90) {
+            val combined = (bullPct + bearPct).coerceAtLeast(1)
+            bullPct = ((bullPct * 90.0) / combined).toInt().coerceIn(5, 80)
+            bearPct = (90 - bullPct).coerceIn(5, 80)
+            if (bullPct + bearPct > 90) {
+                bullPct = (90 - bearPct).coerceIn(5, 80)
+            }
+        }
         val rangePct = (100 - bullPct - bearPct).coerceAtLeast(10)
 
         val riskLabel = when {
-            bullPct >= 45 -> "Tinggi: Uji Breakout Resistance ($nearestResistance)"
-            bearPct >= 45 -> "Tinggi: Uji Breakdown Support ($nearestSupport)"
+            bullPct >= 45 -> "Tinggi: Uji Breakout Resistance ($safeResistance)"
+            bearPct >= 45 -> "Tinggi: Uji Breakdown Support ($safeSupport)"
             distToResAtr < 0.7 -> "Sedang: Harga Mendekati Resistance R1"
             distToSuppAtr < 0.7 -> "Sedang: Harga Mendekati Support S1"
             else -> "Rendah: Harga di Tengah Zona Konsolidasi"
@@ -950,8 +985,8 @@ object IndicatorAndConfluenceEngines {
             bullishBreakoutProbPct = bullPct,
             bearishBreakdownProbPct = bearPct,
             rangeBoundHoldProbPct = rangePct,
-            resistancePrice = nearestResistance,
-            supportPrice = nearestSupport,
+            resistancePrice = safeResistance,
+            supportPrice = safeSupport,
             currentPrice = currentPrice,
             historicalAtr = safeAtr,
             distanceToResistanceAtr = distToResAtr,

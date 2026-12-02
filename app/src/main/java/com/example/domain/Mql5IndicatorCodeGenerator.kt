@@ -21,6 +21,10 @@ object Mql5IndicatorCodeGenerator {
         config: Mql5ConfigParams,
         analysis: CompleteHubAnalysis
     ): String {
+        val safeBrokerSuffix = config.brokerSuffix
+            .trim()
+            .replace(Regex("""[^A-Za-z0-9._-]"""), "")
+            .take(16)
         return """
 //+------------------------------------------------------------------+
 //|                                 HUB_Smart_Pattern_Engine_Pro.mq5 |
@@ -69,7 +73,7 @@ object Mql5IndicatorCodeGenerator {
 //====================================================================
 // INPUT PARAMETERS
 //====================================================================
-input string InpBrokerSuffix      = "${config.brokerSuffix}"; // Target Suffix (e.g. .sml for XAUUSD.sml / EURUSD.sml)
+input string InpBrokerSuffix      = "$safeBrokerSuffix"; // Target Suffix (e.g. .sml for XAUUSD.sml / EURUSD.sml)
 input int    InpEmaFast           = ${config.emaFast};        // Trend Engine Fast EMA
 input int    InpEmaMid            = ${config.emaMid};         // Trend Engine Mid EMA
 input int    InpEmaSlow           = ${config.emaSlow};        // Trend Engine Slow EMA

@@ -622,12 +622,21 @@ fun SettingsScreen(
                             )
                         }
 
-                        val fallbackReleasesPage = "https://github.com/${gh.repository.ifBlank { LiveMarketAndNewsService.OFFICIAL_GITHUB_REPO }}/releases"
-                        val targetReleasesUrl = gh.htmlReleaseUrl.ifBlank { fallbackReleasesPage }
+                        val safeRepoSlug = LiveMarketAndNewsService.normalizeRepoSlug(gh.repository)
+                            .takeIf { it in LiveMarketAndNewsService.defaultAllowedOtaRepos() }
+                            ?: LiveMarketAndNewsService.OFFICIAL_GITHUB_REPO
+                        val fallbackReleasesPage = "https://github.com/$safeRepoSlug/releases"
+                        val targetReleasesUrl = gh.htmlReleaseUrl
+                            .takeIf { LiveMarketAndNewsService.isTrustedOtaReleasePageUrl(it) }
+                            ?: fallbackReleasesPage
                         OutlinedButton(
                             onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetReleasesUrl)))
+                                if (LiveMarketAndNewsService.isTrustedOtaReleasePageUrl(targetReleasesUrl)) {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetReleasesUrl)))
+                                    }
+                                } else {
+                                    Toast.makeText(context, "URL halaman rilis ditolak karena tidak sesuai repositori resmi.", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             modifier = Modifier
