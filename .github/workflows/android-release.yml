@@ -232,19 +232,58 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -z "${KEYSTORE_BASE64}" ] || [ -z "${STORE_PASSWORD}" ] || [ -z "${KEY_PASSWORD}" ]; then
+            echo "=================================================================="
+            echo "ERROR: Production signing secrets belum lengkap di GitHub Secrets."
+            echo "Status terbaca:"
+            echo "  - KEYSTORE_BASE64 : $([ -n "${KEYSTORE_BASE64}" ] && echo 'TERISI' || echo 'KOSONG')"
+            echo "  - STORE_PASSWORD  : $([ -n "${STORE_PASSWORD}" ] && echo 'TERISI' || echo 'KOSONG')"
+            echo "  - KEY_PASSWORD    : $([ -n "${KEY_PASSWORD}" ] && echo 'TERISI' || echo 'KOSONG')"
+            echo ""
+            echo "Cara memperbaiki (wajib dilakukan sekali):"
+            echo "1. Buat keystore upload Android (alias wajib 'upload'):"
+            echo "   keytool -genkeypair -v -keystore my-upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000"
+            echo "2. Ubah ke Base64 satu baris:"
+            echo "   base64 -w 0 my-upload-key.jks"
+            echo "3. Buka GitHub -> Settings -> Secrets and variables -> Actions"
+            echo "   Tambahkan 3 Repository secrets (atau di Environment 'release'):"
+            echo "   - KEYSTORE_BASE64"
+            echo "   - STORE_PASSWORD"
+            echo "   - KEY_PASSWORD"
+            echo "=================================================================="
             {
               echo "### Gagal Mempublikasikan APK Release: Secrets Signing Belum Diisi"
-              echo "Tambahkan 3 secrets berikut pada **Settings -> Environments -> release** (atau Repository Secrets):"
-              echo "- \`KEYSTORE_BASE64\` (isi base64 dari file keystore upload \`.jks\`)"
+              echo "Tambahkan 3 secrets berikut pada **Settings -> Secrets and variables -> Actions** (Repository secrets atau Environment \`release\`):"
+              echo "- \`KEYSTORE_BASE64\` (Base64 dari file \`.jks\` dengan alias \`upload\`)"
               echo "- \`STORE_PASSWORD\`"
               echo "- \`KEY_PASSWORD\`"
               echo ""
+              echo "Perintah membuat keystore:"
+              echo "\`\`\`bash"
+              echo "keytool -genkeypair -v -keystore my-upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000"
+              echo "base64 -w 0 my-upload-key.jks"
+              echo "\`\`\`"
+              echo ""
               echo "Build \`assembleDebug\` dilarang dipublikasikan sebagai rilis demi keamanan & konsistensi tanda tangan APK."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "ERROR: Production signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are required."
             exit 1
           fi
-          echo "${KEYSTORE_BASE64}" | base64 -d > "${GITHUB_WORKSPACE}/my-upload-key.jks"
+
+          if ! printf '%s' "${KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 -d > "${GITHUB_WORKSPACE}/my-upload-key.jks"; then
+            echo "ERROR: KEYSTORE_BASE64 tidak valid (gagal decode Base64). Pastikan menyalin hasil 'base64 -w 0 my-upload-key.jks' secara utuh."
+            exit 1
+          fi
+
+          if [ ! -s "${GITHUB_WORKSPACE}/my-upload-key.jks" ]; then
+            echo "ERROR: File keystore hasil decode kosong."
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" -storepass "${STORE_PASSWORD}" -alias upload >/dev/null 2>&1; then
+            echo "ERROR: Gagal membuka keystore dengan STORE_PASSWORD atau alias 'upload' tidak ditemukan di dalam keystore."
+            echo "Pastikan alias keystore bernama 'upload' dan STORE_PASSWORD sesuai."
+            exit 1
+          fi
+
           echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
 
       - name: 6. Prepare Non-Secret Release Metadata (.env)
@@ -279,7 +318,7 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:verifyNoEmbeddedSecrets :app:assembleRelease --no-daemon --stacktrace
 
-      - name: 8. Package Release APK & Compute SHA-256 Checksum
+      - name: 8. Verify APK Signature, Package APK & Compute SHA-256 Checksum
         id: prepare_apk
         run: |
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
@@ -287,12 +326,26 @@ jobs:
             echo "ERROR: Expected signed release APK not found at ${APK_SRC}"
             exit 1
           fi
+
+          CERT_SHA256="unavailable"
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name "apksigner" -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "${APKSIGNER}" ] && [ -x "${APKSIGNER}" ]; then
+            CERT_INFO=$("${APKSIGNER}" verify --print-certs "${APK_SRC}")
+            echo "${CERT_INFO}"
+            if echo "${CERT_INFO}" | grep -q "CN=Android Debug"; then
+              echo "ERROR: Release APK terdeteksi memakai sertifikat Android Debug! Publikasi dibatalkan."
+              exit 1
+            fi
+            CERT_SHA256=$(echo "${CERT_INFO}" | grep -m1 "Signer #1 certificate SHA-256 digest:" | awk '{print $NF}')
+          fi
+
           APK_NAME="Pattern-PRO-${VERSION_TAG}-release.apk"
           cp "${APK_SRC}" "${APK_NAME}"
           SHA256_SUM="$(sha256sum "${APK_NAME}" | awk '{print $1}')"
           echo "${SHA256_SUM}  ${APK_NAME}" > "${APK_NAME}.sha256"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256_SUM}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: 9. Cleanup Keystore Material from Workspace
         if: always()
@@ -320,6 +373,7 @@ jobs:
             - **Catatan**: ${{ github.event.inputs.release_notes || 'Release otomatis setelah push ke GitHub (terverifikasi CI: secret scan, lint, unit test).' }}
             - **File APK**: `${{ steps.prepare_apk.outputs.apk_name }}`
             - **SHA-256 APK**: `${{ steps.prepare_apk.outputs.sha256 }}`
+            - **SHA-256 Sertifikat Penandatangan**: `${{ steps.prepare_apk.outputs.cert_sha256 }}`
 
             #### Cara Update & Verifikasi di HP Android Anda:
             1. Unduh file `${{ steps.prepare_apk.outputs.apk_name }}` (atau tekan tombol **Unduh & Update APK** langsung dari menu **Pengaturan** di dalam aplikasi).
